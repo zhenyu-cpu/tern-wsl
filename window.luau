@@ -88,6 +88,7 @@ local function open_wsl(cx: WindowCx, distro: string?, how: string)
 	end
 	local chosen = distro or State.default_distro()
 	State.set_pane_distro(opened, chosen)
+	tern.chrome.refresh()
 	-- The distro is running now, so reading its /etc/wsl.conf is cheap.
 	tern.timer(3000, function(cx2)
 		if cx2 ~= nil and chosen ~= nil then
@@ -132,6 +133,7 @@ if tern.runtime.os == "windows" then
 			local function choose(cx2: WindowCx)
 				pick_distro(cx2, true, function(distro, cx3)
 					State.set_option("defaultDistro", distro)
+					tern.chrome.refresh()
 					cx3:toast("success", "WSL", distro and ("Default: " .. distro) or "Default: WSL's own")
 				end)
 			end
@@ -408,4 +410,47 @@ if tern.runtime.os == "windows" then
 			open_wsl(cx, distro, "tab")
 		end,
 	})
+
+	-- Chrome: say which distro a WSL tab or the focused WSL pane belongs to.
+	local function wsl_label(program: string, cwd: string, pane: number?): string?
+		local distro = State.pane_distro(pane)
+		if distro ~= nil then
+			return distro
+		end
+		local from_cwd = Path.wsl_unc(cwd)
+		if from_cwd ~= nil then
+			return from_cwd
+		end
+		local base = string.lower(string.match(program, "[^\\/]+$") or program)
+		if base == "wsl.exe" then
+			return State.default_distro() or "WSL"
+		end
+		return nil
+	end
+
+	tern.chrome.tab_title(function(tab: TabInfo): string?
+		if tab.name ~= nil then
+			return nil -- keep names the user gave
+		end
+		local label = wsl_label(tab.program, tab.cwd or "", tab.pane)
+		if label == nil then
+			return nil
+		end
+		local base = tab.title
+		if base == "" then
+			base = tab.cwd or ""
+		end
+		if base == "" then
+			return "WSL · " .. label
+		end
+		return "WSL · " .. label .. " · " .. base
+	end)
+
+	tern.chrome.status(function(pane: StatusPaneInfo): { StatusSegment }?
+		local label = wsl_label(pane.program, pane.cwd or "", pane.pane)
+		if label == nil then
+			return nil
+		end
+		return { { text = label, icon = "terminal", tone = "accent", command = "plugin.wsl.dashboard" } }
+	end)
 end

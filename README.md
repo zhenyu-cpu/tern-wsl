@@ -57,6 +57,7 @@ tern plugin list
 - 发行版列表来自 `wsl.exe -l -v`。它的输出是 UTF-16LE，`lib/wsl.luau` 负责解码和解析。
 - **路由**（window half）：`tern.route.open` / `tern.route.link` 把 WSL 里的 Linux 路径和 `file://` 链接映射到 `\\wsl.localhost\<发行版>\...` 或盘符路径。只在本地 host、且焦点窗格属于 WSL 时生效，不会接管普通 Windows 路径。
 - 打开 WSL 窗格时记录窗格对应的发行版；窗格启动 3 秒后读取该发行版的 `/etc/wsl.conf`，缓存 `[automount] root` 和 `enabled`，供路径转换与路由使用。
+- **Chrome**：WSL 标签页的标题和状态栏会显示发行版；状态栏片段可点击打开仪表盘。
 
 ## 选项
 
@@ -74,7 +75,7 @@ tern plugin list
 - 如果某个发行版的 `/etc/wsl.conf` 还没被缓存，路径转换按 WSL 默认的 `/mnt` 处理。打开一次该发行版的 WSL 窗格，或在发行版运行时执行 `WSL: Refresh distributions`，即可缓存。
 - 纯 Linux 路径（`/home/...`）本身不包含发行版信息；复制成 Windows 路径时使用默认发行版。
 - 打开 WSL 窗格的交接依赖 `tern.kv`；理论上存在极窄的并发窗口，代码用序号和 5 秒清理来降低风险。
-- 深色/浅色主题、状态栏和更多 block 行内动作还可以继续做。
+- 深色/浅色主题和更多 block 行内动作还可以继续做。
 
 ## 结构
 
