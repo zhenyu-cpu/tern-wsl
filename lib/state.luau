@@ -17,6 +17,7 @@ local K_MOUNTS = "mounts"
 export type Options = {
 	defaultDistro: string?,
 	autoForward: boolean,
+	forwardInAllShells: boolean,
 	forward: { string }?,
 }
 
@@ -32,7 +33,7 @@ function State.options(): Options
 	return {
 		defaultDistro = if type(raw.defaultDistro) == "string" then raw.defaultDistro else nil,
 		autoForward = raw.autoForward ~= false,
-		forward = forward,
+		forwardInAllShells = raw.forwardInAllShells ~= false,
 	}
 end
 

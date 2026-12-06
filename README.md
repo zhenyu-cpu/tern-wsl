@@ -22,6 +22,7 @@ tern plugin list
 | `WSL: Set default distribution…` | 记住默认发行版，之后开 WSL 窗格时使用 |
 | `WSL: Refresh distributions` | 重新读取 `wsl -l -v` |
 | `WSL: Copy focused path as…` | 把当前目录复制成 Linux 路径或 Windows 路径 |
+| `WSL: Open native WSL pane here` | 在手动进入 WSL 的窗格里，另开一个真正的 WSL 窗格 |
 
 ## WSL 仪表盘
 
@@ -37,6 +38,15 @@ tern plugin list
 | `q` / `Escape` | 关闭 block（有确认时先取消确认） |
 
 仪表盘通过自定义链接 `tern-wsl://open/<base64url>` 请求 window half 开标签页，因为 block 的 host half 不直接操作窗口布局。
+
+## 在其他 shell 里进入 WSL
+
+在 PowerShell/cmd 窗格里手动运行 `wsl` 时，Tern 不会把它当作原生 WSL 窗格。插件会：
+
+- 在每个 shell 窗格启动时合并 `WSLENV`，所以手动进入的 WSL 仍能看到 `TERN_PANE`、`TERN_PANE_SOCKET`、`TERN_EXE` 等变量；
+- 识别 `wsl` 命令并提示，用 `WSL: Open native WSL pane here` 开一个真正的 WSL 窗格。
+
+这不会把已有的子进程变成原生 WSL 窗格，也不会复刻 Tern 的原生 WSL shell integration；在 Tern 之外运行时，插件根本不会加载。
 
 ## 它怎么工作
 
@@ -57,6 +67,7 @@ tern plugin list
 | `options.defaultDistro` | WSL 默认发行版 | `WSL: Set default distribution…` 写入 |
 | `options.autoForward` | `true` | 是否合并 `WSLENV` |
 | `options.forward` | 见 `host.luau` | 自定义要转发的 `WSLENV` 条目 |
+| `options.forwardInAllShells` | `true` | 是否在所有 shell 窗格（不只 WSL 窗格）设置 `WSLENV` |
 
 ## 已知限制
 

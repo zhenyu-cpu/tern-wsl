@@ -1,7 +1,7 @@
 schema = 1
 id = "wsl"
 name = "WSL"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open and shape WSL panes from Tern, and carry Tern's context into WSL."
 icon = "terminal"
 host = "host.luau"

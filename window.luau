@@ -354,4 +354,58 @@ if tern.runtime.os == "windows" then
 		end
 		return decision
 	end)
+
+	-- A WSL shell started by hand (PowerShell: wsl.exe) is a child process,
+	-- not a native WSL pane. Remember it and offer to reopen it natively.
+	local non_shell: { string } = {
+		"--shutdown", "--status", "--list", "-l", "--terminate", "-t",
+		"--set-default", "--import", "--export", "--unregister",
+		"--mount", "--unmount", "--update", "--install", "--help", "--version",
+	}
+
+	local nested: { [number]: boolean } = {}
+
+	tern.on("command_started", function(ev, cx)
+		local line = string.match(string.lower(ev.line), "^%s*(.-)%s*$") or ""
+		local rest = string.match(line, "^wsl%.exe%s+(.*)$") or string.match(line, "^wsl%s+(.*)$")
+		if rest == nil then
+			if line == "wsl" or line == "wsl.exe" then
+				rest = ""
+			else
+				return
+			end
+		end
+		for _, flag in non_shell do
+			if string.sub(rest, 1, #flag) == flag then
+				return
+			end
+		end
+		if not nested[ev.pane] then
+			nested[ev.pane] = true
+			cx:toast("info", "WSL detected", "Run “WSL: Open native WSL pane here” to upgrade.")
+		end
+	end)
+
+	tern.on("pane_closed", function(ev)
+		nested[ev.pane] = nil
+	end)
+
+	tern.command({
+		id = "native-here",
+		title = "WSL: Open native WSL pane here",
+		icon = "terminal",
+		available = function(cx)
+			local id = cx.session:focused()
+			return id ~= nil and nested[id] == true and pane_by_id(cx, id) ~= nil
+		end,
+		run = function(cx)
+			local id = cx.session:focused()
+			if id == nil then
+				return
+			end
+			local distro = distro_for(cx, id, nil)
+			nested[id] = nil
+			open_wsl(cx, distro, "tab")
+		end,
+	})
 end
