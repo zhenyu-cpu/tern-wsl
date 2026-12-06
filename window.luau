@@ -1,0 +1,357 @@
+--!strict
+-- Window half: palette commands that ask the host half for a real wsl.exe
+-- pane, plus path copying. The handoff goes through tern.kv: the spawn filter
+-- in host.luau consumes it and rewrites the next shell spawn.
+
+local State = require("./lib/state")
+local Wsl = require("./lib/wsl")
+local Path = require("./lib/path")
+
+local function focused_pane(cx: WindowCx): PaneInfo?
+	local id = cx.session:focused()
+	if id == nil then
+		return nil
+	end
+	for _, pane in cx.session:panes() do
+		if pane.pane == id then
+			return pane
+		end
+	end
+	return nil
+end
+
+local function distro_items(include_default: boolean): { PickItem }
+	local items: { PickItem } = {}
+	if include_default then
+		table.insert(items, {
+			label = "WSL default",
+			detail = "let wsl.exe choose",
+			icon = "terminal",
+			value = false,
+		})
+	end
+	for _, d in State.distros() do
+		local detail = d.state or ""
+		if d.default then
+			detail = "default" .. (d.state and (" · " .. d.state) or "")
+		end
+		if d.version then
+			detail = detail .. " · WSL" .. d.version
+		end
+		table.insert(items, { label = d.name, detail = detail, icon = "terminal", value = d.name })
+	end
+	if #items == 0 then
+		table.insert(items, {
+			label = "WSL default",
+			detail = "run `wsl -l -v` once to fill the list",
+			icon = "terminal",
+			value = false,
+		})
+	end
+	return items
+end
+
+local function pick_distro(
+	cx: WindowCx,
+	include_default: boolean,
+	then_fn: (distro: string?, cx: WindowCx) -> ()
+)
+	cx:pick({ placeholder = "WSL distribution", icon = "terminal", items = distro_items(include_default) }):next(
+		function(item, _err, cx2)
+			if item == nil or cx2 == nil then
+				return
+			end
+			local value = item.value
+			then_fn(if value == false then nil else value, cx2)
+		end
+	)
+end
+
+local function open_wsl(cx: WindowCx, distro: string?, how: string)
+	local pane = focused_pane(cx)
+	local cwd = tern.getenv("USERPROFILE") or "C:\\"
+	if pane ~= nil and pane.cwd ~= nil and pane.cwd ~= "" then
+		cwd = pane.cwd
+	end
+
+	local seq = State.begin_pending(distro)
+	local opened: number? = nil
+	if how == "split" and pane ~= nil then
+		opened = cx.layout:split(pane.pane, "right", { cwd = cwd })
+	else
+		opened = cx.layout:new_tab({ cwd = cwd })
+	end
+	if opened == nil then
+		State.clear_pending(seq)
+		cx:toast("error", "WSL", "Could not open a pane")
+		return
+	end
+	local chosen = distro or State.default_distro()
+	State.set_pane_distro(opened, chosen)
+	-- The distro is running now, so reading its /etc/wsl.conf is cheap.
+	tern.timer(3000, function(cx2)
+		if cx2 ~= nil and chosen ~= nil then
+			State.refresh_mount(chosen)
+		end
+	end)
+	-- If the spawn never reached the filter, don't leave a pending request
+	-- behind for an unrelated later pane.
+	tern.timer(5000, function()
+		State.clear_pending(seq)
+	end)
+end
+
+if tern.runtime.os == "windows" then
+	tern.command({
+		id = "new-tab",
+		title = "WSL: New tab…",
+		icon = "terminal",
+		run = function(cx)
+			pick_distro(cx, false, function(distro, cx2)
+				open_wsl(cx2, distro, "tab")
+			end)
+		end,
+	})
+
+	tern.command({
+		id = "split",
+		title = "WSL: Split right…",
+		icon = "terminal",
+		run = function(cx)
+			pick_distro(cx, false, function(distro, cx2)
+				open_wsl(cx2, distro, "split")
+			end)
+		end,
+	})
+
+	tern.command({
+		id = "set-default",
+		title = "WSL: Set default distribution…",
+		icon = "terminal",
+		run = function(cx)
+			local function choose(cx2: WindowCx)
+				pick_distro(cx2, true, function(distro, cx3)
+					State.set_option("defaultDistro", distro)
+					cx3:toast("success", "WSL", distro and ("Default: " .. distro) or "Default: WSL's own")
+				end)
+			end
+			if #State.distros() == 0 then
+				State.refresh(function(_, cx2)
+					if cx2 ~= nil then
+						choose(cx2)
+					end
+				end)
+			else
+				choose(cx)
+			end
+		end,
+	})
+
+	tern.command({
+		id = "refresh",
+		title = "WSL: Refresh distributions",
+		icon = "terminal",
+		run = function(cx)
+			cx:toast("info", "WSL", "Refreshing distributions…")
+			State.refresh(function(items, cx2)
+				if cx2 == nil then
+					return
+				end
+				if items == nil then
+					cx2:toast("error", "WSL", "Could not list distributions")
+				else
+					cx2:toast("success", "WSL", string.format("%d distribution(s)", #items))
+				end
+				State.refresh_mounts()
+			end)
+		end,
+	})
+
+	tern.command({
+		id = "copy-path",
+		title = "WSL: Copy focused path as…",
+		icon = "file",
+		run = function(cx)
+			local pane = focused_pane(cx)
+			local cwd = pane and pane.cwd or nil
+			if cwd == nil or cwd == "" then
+				cx:toast("error", "WSL", "This pane has no directory")
+				return
+			end
+			local items: { PickItem } = {
+				{ label = "Linux path", detail = "for commands inside WSL", icon = "terminal", value = "linux" },
+				{ label = "Windows path", detail = "for Explorer and Windows programs", icon = "file", value = "windows" },
+			}
+			cx:pick({ placeholder = "Copy as", icon = "file", items = items }):next(function(item, _err, cx2)
+				if item == nil or cx2 == nil then
+					return
+				end
+				local unc_distro = Path.wsl_unc(cwd)
+				local distro = unc_distro or State.default_distro()
+				local converted: string?
+				local mount = State.mount(distro)
+				if item.value == "linux" then
+					converted = Path.win_to_wsl(cwd, mount.root)
+				else
+					converted = Path.wsl_to_win(cwd, distro, mount.root, mount.enabled)
+				end
+				if converted == nil then
+					cx2:toast("error", "WSL", "Could not convert this path", cwd)
+					return
+				end
+				cx2:copy(converted)
+				cx2:toast("success", "Copied", converted)
+			end)
+		end,
+	})
+
+	tern.command({
+		id = "dashboard",
+		title = "WSL: Open dashboard",
+		icon = "terminal",
+		run = function(cx)
+			cx:new_block("wsl.distros")
+		end,
+	})
+	-- Routing: turn Linux paths from WSL panes into paths Windows can open,
+	-- and leave everything else to Tern.
+	local function pane_by_id(cx: WindowCx, id: number?): PaneInfo?
+		if id == nil then
+			return nil
+		end
+		for _, p in cx.session:panes() do
+			if p.pane == id then
+				return p
+			end
+		end
+		return nil
+	end
+
+	local function is_wsl_pane(p: PaneInfo?): boolean
+		if p == nil then
+			return false
+		end
+		if p.program ~= nil then
+			local base = string.lower(string.match(p.program, "[^\\/]+$") or p.program)
+			if base == "wsl.exe" then
+				return true
+			end
+		end
+		if p.cwd ~= nil then
+			if string.sub(p.cwd, 1, 1) == "/" then
+				return true
+			end
+			if Path.wsl_unc(p.cwd) ~= nil then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function host_is_local(cx: WindowCx, name: string?): boolean
+		if name == nil then
+			return cx.hosts:current().kind == "local"
+		end
+		for _, h in cx.hosts:list() do
+			if h.name == name then
+				return h.kind == "local"
+			end
+		end
+		return cx.hosts:current().kind == "local"
+	end
+
+	local function distro_for(cx: WindowCx, pane: number?, path: string?): string?
+		local known = State.pane_distro(pane)
+		if known ~= nil then
+			return known
+		end
+		if path ~= nil then
+			local from_unc = Path.wsl_unc(path)
+			if from_unc ~= nil then
+				return from_unc
+			end
+		end
+		local p = pane_by_id(cx, pane)
+		if p ~= nil and p.cwd ~= nil then
+			local from_pane = Path.wsl_unc(p.cwd)
+			if from_pane ~= nil then
+				return from_pane
+			end
+		end
+		return State.default_distro()
+	end
+
+	local function drive_path(path: string, mount: State.Mount): boolean
+		if not mount.enabled then
+			return false
+		end
+		local root = mount.root
+		if string.sub(path, 1, #root + 1) ~= root .. "/" then
+			return false
+		end
+		local rest = string.sub(path, #root + 2)
+		return string.match(rest, "^[A-Za-z]/") ~= nil or string.match(rest, "^[A-Za-z]$") ~= nil
+	end
+
+	local function wsl_context(cx: WindowCx, pane: number?, path: string): boolean
+		if State.pane_distro(pane) ~= nil then
+			return true
+		end
+		if is_wsl_pane(pane_by_id(cx, pane)) then
+			return true
+		end
+		return drive_path(path, State.mount(distro_for(cx, pane, path)))
+	end
+
+	tern.route.open(function(req: OpenRequest, cx: WindowCx): RouteDecision?
+		if not host_is_local(cx, req.host) then
+			return nil
+		end
+		if not Path.is_linux(req.path) then
+			return nil
+		end
+		local pane = cx.session:focused()
+		if not wsl_context(cx, pane, req.path) then
+			return nil
+		end
+		local distro = distro_for(cx, pane, req.path)
+		local mount = State.mount(distro)
+		local target = Path.wsl_to_win(req.path, distro, mount.root, mount.enabled)
+		if target == nil then
+			return nil
+		end
+		return { path = target }
+	end)
+
+	tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
+		if cx.hosts:current().kind ~= "local" then
+			return nil
+		end
+		local encoded = string.match(link.url, "^tern%-wsl://open/([A-Za-z0-9_%-=]+)$")
+		if encoded ~= nil then
+			local ok, name = pcall(tern.base64.decode, encoded)
+			if ok and type(name) == "string" and name ~= "" then
+				open_wsl(cx, name, "tab")
+				return { handled = true }
+			end
+		end
+		local path = Path.file_url_path(link.url)
+		if path == nil or not Path.is_linux(path) then
+			return nil
+		end
+		if not wsl_context(cx, link.pane, path) then
+			return nil
+		end
+		local distro = distro_for(cx, link.pane, path)
+		local mount = State.mount(distro)
+		local target = Path.wsl_to_win(path, distro, mount.root, mount.enabled)
+		if target == nil then
+			return nil
+		end
+		local decision: RouteDecision = { path = target }
+		if link.mods.alt then
+			decision.how = "beside"
+		end
+		return decision
+	end)
+end

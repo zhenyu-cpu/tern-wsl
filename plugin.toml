@@ -1,0 +1,12 @@
+schema = 1
+id = "wsl"
+name = "WSL"
+version = "0.1.0"
+description = "Open and shape WSL panes from Tern, and carry Tern's context into WSL."
+icon = "terminal"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "distros"
+title = "WSL Distros"
