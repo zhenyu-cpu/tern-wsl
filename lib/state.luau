@@ -34,6 +34,7 @@ function State.options(): Options
 		defaultDistro = if type(raw.defaultDistro) == "string" then raw.defaultDistro else nil,
 		autoForward = raw.autoForward ~= false,
 		forwardInAllShells = raw.forwardInAllShells ~= false,
+		forward = forward,
 	}
 end
 

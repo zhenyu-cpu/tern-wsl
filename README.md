@@ -7,7 +7,7 @@ Tern 的 WSL 桥：从 Tern 里开出**真正的 `wsl.exe` 窗格**，并把 Ter
 ```sh
 tern plugin install github.com/zhenyu-cpu/tern-wsl
 # 或开发时：
-tern plugin link C:\Users\admin\Default-Workspace\tern-wsl
+tern plugin link C:\path\to\tern-wsl
 tern plugin list
 ```
 
@@ -43,17 +43,17 @@ tern plugin list
 
 在 PowerShell/cmd 窗格里手动运行 `wsl` 时，Tern 不会把它当作原生 WSL 窗格。插件会：
 
-- 在每个 shell 窗格启动时合并 `WSLENV`，所以手动进入的 WSL 仍能看到 `TERN_PANE`、`TERN_PANE_SOCKET`、`TERN_EXE` 等变量；
+- 在每个 shell 窗格启动时合并 `WSLENV`，所以手动进入的 WSL 仍能看到 `TERN_PANE`、`TERN_PANE_SOCKET`、`TERN_EXE`、`TERN_LENSES`、`TERN_COMPLETE` 等变量；
 - 识别 `wsl` 命令并提示，用 `WSL: Open native WSL pane here` 开一个真正的 WSL 窗格。
 
 这不会把已有的子进程变成原生 WSL 窗格，也不会复刻 Tern 的原生 WSL shell integration；在 Tern 之外运行时，插件根本不会加载。
 
 ## 它怎么工作
 
-- **host half** 监听 `spawn`：window half 在 `tern.kv` 里放一个一次性的 `pending` 请求，过滤器把下一次 shell 启动改成 `%SystemRoot%\System32\wsl.exe`，并补上 `-d <发行版>` 和 `--cd <当前目录>`。
+- **host half** 监听 `spawn`：window half 先用 `cx.hosts:send` 向宿主发送带序号的 `arm` 消息，宿主在内存里记下发行版后再创建窗格；过滤器把这次 shell 启动改成 `%SystemRoot%\System32\wsl.exe`，并补上 `-d <发行版>` 和 `--cd <当前目录>`。旧版 Tern 不支持消息时仍回退到 `tern.kv` 的一次性 `pending` 请求。
   这样 Tern 会像对待原生 WSL shell 一样，在发行版里注入 shell integration。
-- 当用户本来就把 `shell` 设成 `wsl.exe` 时，过滤器只补缺失的 `-d` / `--cd`。
-- 过滤器把 `TERN_PANE`、`TERN_PANE_SOCKET`、`TERN_WINDOW_KEY`、`TERN_EXE`、`TERN_BLOB_DIR` 合并进 `WSLENV`，所以 WSL 里的 Windows `tern` 程序仍能定位到当前窗格。
+- 当用户本来就把 `shell` 设成 `wsl.exe` 时，过滤器只补缺失的 `-d` / `--cd`；传入 `wsl.exe` 的 `--cd` 会去掉 `\\?\UNC\` 前缀（WSL 不接受扩展路径）。
+- 过滤器把 `TERN_PANE`、`TERN_PANE_SOCKET`、`TERN_WINDOW_KEY`、`TERN_IDENTITY`、`TERN_LENSES`、`TERN_LENSES_OFF`、`TERN_COMPLETE`、`TERN_ACP`、`TERN_EXE`、`TERN_BLOB_DIR` 以及终端身份变量（`TERM_PROGRAM`、`COLORTERM`、`KITTY_WINDOW_ID` 等）合并进 `WSLENV`，所以 WSL 里的命令补全、命令透镜、agent 和 Windows `tern` 程序都能获取当前窗格上下文。
 - 发行版列表来自 `wsl.exe -l -v`。它的输出是 UTF-16LE，`lib/wsl.luau` 负责解码和解析。
 - **路由**（window half）：`tern.route.open` / `tern.route.link` 把 WSL 里的 Linux 路径和 `file://` 链接映射到 `\\wsl.localhost\<发行版>\...` 或盘符路径。只在本地 host、且焦点窗格属于 WSL 时生效，不会接管普通 Windows 路径。
 - 打开 WSL 窗格时记录窗格对应的发行版；窗格启动 3 秒后读取该发行版的 `/etc/wsl.conf`，缓存 `[automount] root` 和 `enabled`，供路径转换与路由使用。
@@ -74,7 +74,8 @@ tern plugin list
 
 - 如果某个发行版的 `/etc/wsl.conf` 还没被缓存，路径转换按 WSL 默认的 `/mnt` 处理。打开一次该发行版的 WSL 窗格，或在发行版运行时执行 `WSL: Refresh distributions`，即可缓存。
 - 纯 Linux 路径（`/home/...`）本身不包含发行版信息；复制成 Windows 路径时使用默认发行版。
-- 打开 WSL 窗格的交接依赖 `tern.kv`；理论上存在极窄的并发窗口，代码用序号和 5 秒清理来降低风险。
+- 打开 WSL 窗格先在宿主内存里完成 `arm`（带序号，失败会 `disarm`），旧版 Tern 才回退到 `tern.kv`；回退路径仍有 5 秒清理兜底。
+- WSL 原生目录（`/home/...`）在 Tern 中显示为 `\\wsl.localhost\<发行版>\...` UNC 路径。Tern 在 Windows 上不能对 WSL 共享目录做实时文件监听（日志为 `cannot watch the tree ... os error 1`），文件面板会退化为轮询并显示“未实时更新”；打开、编辑、保存文件和 Git 组件仍可用。这是 Tern 本体限制（stencil-hq/tern-sdk#63），现有插件 API 不能修改文件面板的监听方式。
 - 深色/浅色主题和更多 block 行内动作还可以继续做。
 
 ## 结构

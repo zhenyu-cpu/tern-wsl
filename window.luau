@@ -1,7 +1,7 @@
 --!strict
 -- Window half: palette commands that ask the host half for a real wsl.exe
--- pane, plus path copying. The handoff goes through tern.kv: the spawn filter
--- in host.luau consumes it and rewrites the next shell spawn.
+-- pane, plus path copying. The host half arms its spawn filter in memory over
+-- `message`; `tern.kv` remains as a fallback for older Tern builds.
 
 local State = require("./lib/state")
 local Wsl = require("./lib/wsl")
@@ -67,6 +67,54 @@ local function pick_distro(
 	)
 end
 
+-- Ask the host half to arm its spawn filter for this distro, then build the
+-- pane only once it has answered. The host keeps the request in memory, so
+-- the filter sees it even if the kv file has not been re-read yet.
+local function disarm_wsl(cx: WindowCx, seq: number?)
+	local data: { [string]: any } = { op = "disarm" }
+	if seq ~= nil then
+		data.seq = seq
+	end
+	pcall(function()
+		cx.hosts:send(nil, data, { timeout_ms = 2000 }):next(function() end)
+	end)
+end
+
+local function arm_wsl(cx: WindowCx, distro: string?, done: (ok: boolean, cx: WindowCx?, seq: number?) -> ())
+	local seq = State.begin_pending(distro)
+	local answered: boolean? = nil
+	local function finish(ok: boolean, cx2: WindowCx?)
+		if answered ~= nil then
+			return
+		end
+		answered = true
+		if not ok then
+			-- The host may have armed before the answer was lost: undo it.
+			if cx2 ~= nil then
+				disarm_wsl(cx2, seq)
+			end
+			State.clear_pending(seq)
+		end
+		done(ok, cx2, seq)
+	end
+	local ok = pcall(function()
+		cx.hosts:send(nil, { op = "arm", seq = seq, distro = distro }):next(function(_answer, send_err, cx2)
+			if send_err ~= nil then
+				if cx2 ~= nil then
+					cx2:toast("error", "WSL", "Could not arm the WSL spawn")
+				end
+				finish(false, cx2)
+			else
+				finish(true, cx2)
+			end
+		end)
+	end)
+	if not ok then
+		cx:toast("error", "WSL", "Could not arm the WSL spawn")
+		finish(false, nil)
+	end
+end
+
 local function open_wsl(cx: WindowCx, distro: string?, how: string)
 	local pane = focused_pane(cx)
 	local cwd = tern.getenv("USERPROFILE") or "C:\\"
@@ -74,31 +122,45 @@ local function open_wsl(cx: WindowCx, distro: string?, how: string)
 		cwd = pane.cwd
 	end
 
-	local seq = State.begin_pending(distro)
-	local opened: number? = nil
-	if how == "split" and pane ~= nil then
-		opened = cx.layout:split(pane.pane, "right", { cwd = cwd })
-	else
-		opened = cx.layout:new_tab({ cwd = cwd })
-	end
-	if opened == nil then
-		State.clear_pending(seq)
-		cx:toast("error", "WSL", "Could not open a pane")
-		return
-	end
-	local chosen = distro or State.default_distro()
-	State.set_pane_distro(opened, chosen)
-	tern.chrome.refresh()
-	-- The distro is running now, so reading its /etc/wsl.conf is cheap.
-	tern.timer(3000, function(cx2)
-		if cx2 ~= nil and chosen ~= nil then
-			State.refresh_mount(chosen)
+	arm_wsl(cx, distro, function(ok, cx2, seq)
+		if not ok or cx2 == nil then
+			return
 		end
-	end)
-	-- If the spawn never reached the filter, don't leave a pending request
-	-- behind for an unrelated later pane.
-	tern.timer(5000, function()
-		State.clear_pending(seq)
+		local opened: number? = nil
+		if how == "split" and pane ~= nil then
+			opened = cx2.layout:split(pane.pane, "right", { cwd = cwd })
+		else
+			opened = cx2.layout:new_tab({ cwd = cwd })
+		end
+		if opened == nil then
+			-- The pane never started, so the armed filter would rewrite the
+			-- next ordinary pane: undo it.
+			disarm_wsl(cx2, seq)
+			if seq ~= nil then
+				State.clear_pending(seq)
+			end
+			cx2:toast("error", "WSL", "Could not open a pane")
+			return
+		end
+		local chosen = distro or State.default_distro()
+		State.set_pane_distro(opened, chosen)
+		tern.chrome.refresh()
+		-- The distro is running now, so reading its /etc/wsl.conf is cheap.
+		tern.timer(3000, function(cx3)
+			if cx3 ~= nil and chosen ~= nil then
+				State.refresh_mount(chosen)
+			end
+		end)
+		-- If the spawn never reached the filter, don't leave a pending request
+		-- behind for an unrelated later pane.
+		tern.timer(5000, function(cx2)
+			if seq ~= nil then
+				State.clear_pending(seq)
+				if cx2 ~= nil then
+					disarm_wsl(cx2, seq)
+				end
+			end
+		end)
 	end)
 end
 
